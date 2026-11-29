@@ -59,7 +59,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-11-29b CYD2 3.5\" (480x320, Wischen)";
+const char* FW_VERSION = "2026-11-29c CYD2 3.5\" (480x320, Wischen)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -1357,32 +1357,53 @@ void runTouchCalibration();
 // Swipe left = next screen, swipe right = previous screen. A plain tap does nothing.
 // Swiping needs screen coordinates, so without a saved calibration the first touch
 // starts the calibration (four corner arrows).
-const int SWIPE_MIN_PX = 60;          // horizontal distance that counts as a swipe
+// The raw readings are used while the stylus moves (the library's own getTouch() rejects
+// readings that change between samples, which is exactly what a swipe does), and only the
+// start and end points are converted to screen coordinates with the calibration.
+const int SWIPE_MIN_PX = 50;          // horizontal distance that counts as a swipe
+const uint16_t SWIPE_Z_MIN = 250;     // lighter pressure is enough while swiping
+String lastGesture = "noch keine";    // shown on the settings page (status "Touch")
 void serviceTouch() {
-  static uint32_t nextPoll = 0;
+  static uint32_t nextPoll = 0, downAt = 0;
   static bool down = false;
-  static int sx = 0, sy = 0, lx = 0, ly = 0;
-  static uint8_t upCount = 0;
+  static uint8_t upCount = 0, n = 0;
+  static uint16_t ring[4][2];         // last raw samples, the end point is taken a bit before lift-off
+  static uint16_t start[2];
   if ((int32_t)(millis() - nextPoll) < 0) return;
-  nextPoll = millis() + 20;
+  nextPoll = millis() + 15;
 
+  uint16_t z = tft.getTouchRawZ();
   if (!touchCalOk) {
-    if (tft.getTouchRawZ() > TOUCH_Z_MIN) runTouchCalibration();
+    if (z > TOUCH_Z_MIN) runTouchCalibration();
     return;
   }
-  uint16_t x, y;
-  if (tft.getTouch(&x, &y, TOUCH_Z_MIN)) {
-    if (!down) { down = true; sx = lx = x; sy = ly = y; }
-    else       { lx = x; ly = y; }
+  if (z > SWIPE_Z_MIN) {
+    uint16_t rx, ry;
+    tft.getTouchRaw(&rx, &ry);
+    if (!down) { down = true; n = 0; downAt = millis(); }
+    if (n == 2) { start[0] = rx; start[1] = ry; }      // skip the first, noisy samples
+    ring[n % 4][0] = rx; ring[n % 4][1] = ry;
+    if (n < 250) n++;
     upCount = 0;
-    lastTouchAt = millis(); lastTouchX = x; lastTouchY = y;
+    lastTouchAt = millis();
     return;
   }
-  if (!down || ++upCount < 3) return;   // released for 3 polls in a row = finger lifted
+  if (!down || ++upCount < 5) return;  // lifted for ~75 ms = gesture finished
   down = false;
-  int dx = lx - sx, dy = ly - sy;
-  if (abs(dx) >= SWIPE_MIN_PX && abs(dx) > abs(dy) * 3 / 2)
+  if (n < 4) { lastGesture = "zu kurz (" + String(n) + " Messungen)"; return; }
+  uint16_t sx = start[0], sy = start[1];
+  uint16_t ex = ring[(n - 2) % 4][0], ey = ring[(n - 2) % 4][1];
+  tft.convertRawXY(&sx, &sy);
+  tft.convertRawXY(&ex, &ey);
+  lastTouchX = ex; lastTouchY = ey;
+  int dx = (int)ex - (int)sx, dy = (int)ey - (int)sy;
+  const char* what = "kein Wischen";
+  if (abs(dx) >= SWIPE_MIN_PX && abs(dx) > abs(dy)) {
+    what = dx < 0 ? "nach links: weiter" : "nach rechts: zurück";
     showPage(page + (dx < 0 ? 1 : -1), true);
+  }
+  lastGesture = String(what) + " (von " + String(sx) + "," + String(sy) + " nach " + String(ex) + "," + String(ey) +
+                ", " + String(millis() - downAt) + " ms, " + String(n) + " Messungen)";
 }
 
 // Tap the four corner arrows with the stylus. Blocks until all four are tapped.
@@ -1528,8 +1549,8 @@ void handleApi() {
     String ts = touchCalOk ? String("kalibriert") : String("nicht kalibriert (die erste Berührung startet die Kalibrierung)");
     if (lastTouchAt) {
       ts += ", zuletzt berührt vor " + String((millis() - lastTouchAt) / 1000) + " s";
-      if (touchCalOk && lastTouchX >= 0) ts += " bei x " + String(lastTouchX) + ", y " + String(lastTouchY);
     }
+    ts += ". Letzte Geste: " + lastGesture;
     j["touch"] = ts;
   }
   if (!cfg.inUrl.length()) j["inst"] = "aus";

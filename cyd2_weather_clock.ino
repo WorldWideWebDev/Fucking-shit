@@ -59,7 +59,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-11-29c CYD2 3.5\" (480x320, Wischen)";
+const char* FW_VERSION = "2026-11-29d CYD2 3.5\" (480x320, Wischen)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -110,6 +110,7 @@ bool   apMode = false;       // true when the fallback network is open
 
 // ---- touch (XPT2046, resistive) ----
 const uint16_t TOUCH_Z_MIN = 400;     // pressure needed to count as a tap
+const int TOUCH_CAL_VERSION = 2;      // older saved calibrations (made while the stylus was still down) are discarded
 uint16_t touchCal[5] = {0, 0, 0, 0, 0};
 bool     touchCalOk  = false;         // calibration saved on the board
 bool     calibrateNow = false;        // set by the web page, run from loop()
@@ -614,7 +615,7 @@ void loadSettings() {
   cfg.bt2Mac    = prefs.getString("bt2Mac", cfg.bt2Mac);
   wifiSsid      = prefs.getString("ssid", "");
   wifiPass      = prefs.getString("pass", "");
-  touchCalOk    = prefs.getBool("tcalOk", false) &&
+  touchCalOk    = prefs.getBool("tcalOk", false) && prefs.getInt("tcalV", 0) == TOUCH_CAL_VERSION &&
                   prefs.getBytes("tcal", touchCal, sizeof touchCal) == sizeof touchCal;
   prefs.end();
 }
@@ -653,6 +654,7 @@ void saveTouchCal() {
   prefs.begin("cyd", false);
   prefs.putBytes("tcal", touchCal, sizeof touchCal);
   prefs.putBool("tcalOk", touchCalOk);
+  prefs.putInt("tcalV", TOUCH_CAL_VERSION);
   prefs.end();
 }
 
@@ -1412,6 +1414,16 @@ void runTouchCalibration() {
   tft.setRotation(cfg.flip ? 3 : 1);
   tft.fillScreen(C_BG);
   tft.setTextDatum(MC_DATUM);
+  // The touch that started this must not count as the first corner: wait until the stylus
+  // has been off the screen for half a second.
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.drawString("Touch einrichten: Stift loslassen", SCR_W / 2, SCR_H / 2, 4);
+  uint32_t upSince = millis(), t1 = millis();
+  while (millis() - upSince < 500 && millis() - t1 < 10000) {
+    if (tft.getTouchRawZ() > 150) upSince = millis();
+    delay(20);
+  }
+  tft.fillScreen(C_BG);
   tft.setTextColor(C_TEXT, C_BG);
   tft.drawString("Touch kalibrieren", SCR_W / 2, SCR_H / 2 - 30, 4);
   tft.setTextColor(C_DIM, C_BG);

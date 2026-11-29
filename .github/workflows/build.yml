@@ -5,7 +5,11 @@ name: Build CYD2 firmware
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -45,3 +49,13 @@ jobs:
         with:
           name: cyd2-firmware
           path: out/cyd2_weather_clock.ino.bin
+
+      - name: Publish the .bin on the "firmware" branch (for the display's update page)
+        run: |
+          mkdir pub && cp out/cyd2_weather_clock.ino.bin pub/cyd2.bin && cd pub
+          git init -q -b firmware
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add cyd2.bin
+          git commit -qm "Firmware from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" firmware

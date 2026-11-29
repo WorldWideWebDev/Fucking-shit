@@ -59,7 +59,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-11-29d CYD2 3.5\" (480x320, Wischen)";
+const char* FW_VERSION = "2026-11-29e CYD2 3.5\" (480x320, Wischen)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -1356,7 +1356,7 @@ void drawProgress(float frac) {
 // ---------------- touch ----------------
 void runTouchCalibration();
 
-// Swipe left = next screen, swipe right = previous screen. A plain tap does nothing.
+// Swipe left or up = next screen, right or down = previous screen. A plain tap does nothing.
 // Swiping needs screen coordinates, so without a saved calibration the first touch
 // starts the calibration (four corner arrows).
 // The raw readings are used while the stylus moves (the library's own getTouch() rejects
@@ -1398,13 +1398,19 @@ void serviceTouch() {
   tft.convertRawXY(&sx, &sy);
   tft.convertRawXY(&ex, &ey);
   lastTouchX = ex; lastTouchY = ey;
-  int dx = (int)ex - (int)sx, dy = (int)ey - (int)sy;
+  // Positions just outside the screen come back as negative numbers stored in uint16_t.
+  int x0 = (int16_t)sx, y0 = (int16_t)sy, x1 = (int16_t)ex, y1 = (int16_t)ey;
+  int dx = x1 - x0, dy = y1 - y0;
+  // Any direction works: left or up = next screen, right or down = previous.
   const char* what = "kein Wischen";
-  if (abs(dx) >= SWIPE_MIN_PX && abs(dx) > abs(dy)) {
-    what = dx < 0 ? "nach links: weiter" : "nach rechts: zurück";
-    showPage(page + (dx < 0 ? 1 : -1), true);
+  bool horiz = abs(dx) >= abs(dy);
+  int d = horiz ? dx : dy;
+  if (abs(d) >= SWIPE_MIN_PX) {
+    what = horiz ? (d < 0 ? "nach links: weiter" : "nach rechts: zurück")
+                 : (d < 0 ? "nach oben: weiter" : "nach unten: zurück");
+    showPage(page + (d < 0 ? 1 : -1), true);
   }
-  lastGesture = String(what) + " (von " + String(sx) + "," + String(sy) + " nach " + String(ex) + "," + String(ey) +
+  lastGesture = String(what) + " (von " + String(x0) + "," + String(y0) + " nach " + String(x1) + "," + String(y1) +
                 ", " + String(millis() - downAt) + " ms, " + String(n) + " Messungen)";
 }
 
@@ -1973,7 +1979,7 @@ void handleRoot() {
          "<a class='btn alt' href='/calibrate' onclick=\"return confirm('Touch jetzt kalibrieren? Danach mit dem Stift die vier Pfeile in den Ecken des Displays antippen.')\">Touch kalibrieren</a>"
          "<a class='btn alt' href='/update'>Firmware-Update</a>"
          "<a class='btn alt' href='/restart' onclick=\"return confirm('Gerät neu starten?')\">Neustart</a>"
-         "<p class='small'>Auf dem Display nach links wischen = nächster Bildschirm, nach rechts = zurück. "
+         "<p class='small'>Auf dem Display nach links oder oben wischen = nächster Bildschirm, nach rechts oder unten = zurück. "
          "Rohdaten: <a style='color:#ffb84d' href='/api'>/api</a>. "
          "Der Status aktualisiert sich alle 5 s.</p></div>");
 

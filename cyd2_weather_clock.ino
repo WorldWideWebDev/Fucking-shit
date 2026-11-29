@@ -12,9 +12,9 @@
   - Up to two Bluetooth thermometers read directly (no hub needed): SwitchBot Meter family,
     Xiaomi Mijia LYWSD03MMC with pvvx/ATC custom firmware, and BTHome v2 sensors
   - Extra screens: bin collection (Hitzendorf Bereich C), bus 711 departures, month calendar.
-    Screens change automatically, by tapping the screen, with the BOOT button, or from the web page.
-    Tap the right three quarters = next screen, left quarter = previous (left/right needs the
-    touch calibration; without it every tap goes to the next screen).
+    Screens change automatically, by swiping, with the BOOT button, or from the web page.
+    Swipe left = next screen, swipe right = previous. Swiping needs the touch calibration:
+    without one, the first touch starts it (tap the four corner arrows with the stylus).
     Reminder banner 2 days before each bin collection.
     Dates and times are in the "BINS + BUS 711" block below: update them once a year.
   - Settings page at http://cyd2.local/settings:
@@ -59,7 +59,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-11-29 CYD2 3.5\" (480x320, Touch)";
+const char* FW_VERSION = "2026-11-29b CYD2 3.5\" (480x320, Wischen)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -1352,27 +1352,37 @@ void drawProgress(float frac) {
 }
 
 // ---------------- touch ----------------
-// Tap = next screen. With a saved calibration, a tap on the left quarter goes back.
+void runTouchCalibration();
+
+// Swipe left = next screen, swipe right = previous screen. A plain tap does nothing.
+// Swiping needs screen coordinates, so without a saved calibration the first touch
+// starts the calibration (four corner arrows).
+const int SWIPE_MIN_PX = 60;          // horizontal distance that counts as a swipe
 void serviceTouch() {
-  static uint32_t nextPoll = 0, tapAt = 0;
-  static bool wasDown = false;
+  static uint32_t nextPoll = 0;
+  static bool down = false;
+  static int sx = 0, sy = 0, lx = 0, ly = 0;
+  static uint8_t upCount = 0;
   if ((int32_t)(millis() - nextPoll) < 0) return;
-  nextPoll = millis() + 25;
-  bool down = tft.getTouchRawZ() > TOUCH_Z_MIN;
-  if (down && !wasDown && millis() - tapAt > 300) {
-    tapAt = millis();
-    lastTouchAt = tapAt;
-    bool back = false;
-    if (touchCalOk) {
-      uint16_t x, y;
-      if (tft.getTouch(&x, &y, TOUCH_Z_MIN)) {
-        lastTouchX = x; lastTouchY = y;
-        back = x < SCR_W / 4;
-      }
-    }
-    showPage(page + (back ? -1 : 1), true);
+  nextPoll = millis() + 20;
+
+  if (!touchCalOk) {
+    if (tft.getTouchRawZ() > TOUCH_Z_MIN) runTouchCalibration();
+    return;
   }
-  wasDown = down;
+  uint16_t x, y;
+  if (tft.getTouch(&x, &y, TOUCH_Z_MIN)) {
+    if (!down) { down = true; sx = lx = x; sy = ly = y; }
+    else       { lx = x; ly = y; }
+    upCount = 0;
+    lastTouchAt = millis(); lastTouchX = x; lastTouchY = y;
+    return;
+  }
+  if (!down || ++upCount < 3) return;   // released for 3 polls in a row = finger lifted
+  down = false;
+  int dx = lx - sx, dy = ly - sy;
+  if (abs(dx) >= SWIPE_MIN_PX && abs(dx) > abs(dy) * 3 / 2)
+    showPage(page + (dx < 0 ? 1 : -1), true);
 }
 
 // Tap the four corner arrows with the stylus. Blocks until all four are tapped.
@@ -1390,8 +1400,10 @@ void runTouchCalibration() {
   saveTouchCal();
   tft.setTouch(touchCal);
   tft.fillScreen(C_BG);
-  bootMessage("Touch kalibriert");
-  delay(1000);
+  bootMessage("Touch kalibriert - jetzt wischen");
+  uint32_t t0 = millis();                                  // wait until the stylus is lifted
+  while (tft.getTouchRawZ() > TOUCH_Z_MIN && millis() - t0 < 3000) delay(20);
+  delay(1200);
   applyBacklight();
   needRedraw = true;
 }
@@ -1513,7 +1525,7 @@ void handleApi() {
   j["bl"]     = "GPIO " + String(cfg.blPin) + ", Stufe " + String(curBL) + "/255";
   j["fw"]     = FW_VERSION;
   {
-    String ts = touchCalOk ? String("kalibriert") : String("nicht kalibriert (Tippen wechselt trotzdem den Bildschirm)");
+    String ts = touchCalOk ? String("kalibriert") : String("nicht kalibriert (die erste Berührung startet die Kalibrierung)");
     if (lastTouchAt) {
       ts += ", zuletzt berührt vor " + String((millis() - lastTouchAt) / 1000) + " s";
       if (touchCalOk && lastTouchX >= 0) ts += " bei x " + String(lastTouchX) + ", y " + String(lastTouchY);
@@ -1928,8 +1940,8 @@ void handleRoot() {
          "<a class='btn alt' href='/calibrate' onclick=\"return confirm('Touch jetzt kalibrieren? Danach mit dem Stift die vier Pfeile in den Ecken des Displays antippen.')\">Touch kalibrieren</a>"
          "<a class='btn alt' href='/update'>Firmware-Update</a>"
          "<a class='btn alt' href='/restart' onclick=\"return confirm('Gerät neu starten?')\">Neustart</a>"
-         "<p class='small'>Tippen auf das Display wechselt den Bildschirm. Nach dem Kalibrieren geht ein Tipp "
-         "auf das linke Viertel zurück. Rohdaten: <a style='color:#ffb84d' href='/api'>/api</a>. "
+         "<p class='small'>Auf dem Display nach links wischen = nächster Bildschirm, nach rechts = zurück. "
+         "Rohdaten: <a style='color:#ffb84d' href='/api'>/api</a>. "
          "Der Status aktualisiert sich alle 5 s.</p></div>");
 
   h += F("<script>async function u(){try{const r=await fetch('/api');const j=await r.json();"
@@ -2248,7 +2260,7 @@ void loop() {
   if (btnDown && !btnWasDown && millis() - btnAt > 250) { btnAt = millis(); showPage(page + 1, true); }
   btnWasDown = btnDown;
 
-  // Touch: tap = next screen
+  // Touch: swipe left / right = next / previous screen
   serviceTouch();
 
   // automatic screen change

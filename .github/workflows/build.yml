@@ -1,0 +1,47 @@
+# Builds the CYD2 firmware on GitHub's servers and offers the .bin for download.
+# Put this file in the repository at:  .github/workflows/build.yml
+# Next to it, in the top folder of the repository:  cyd2_weather_clock.ino  and  User_Setup.h
+name: Build CYD2 firmware
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Install ESP32 core 2.0.17 and libraries
+        run: |
+          URL=https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index --additional-urls "$URL"
+          arduino-cli core install esp32:esp32@2.0.17 --additional-urls "$URL"
+          arduino-cli lib install "TFT_eSPI@2.5.43" "ArduinoJson@7.2.1" "NimBLE-Arduino@1.4.3"
+
+      - name: Board setup for TFT_eSPI, observer-only Bluetooth
+        run: |
+          LIB="$HOME/Arduino/libraries"
+          cp User_Setup.h "$LIB/TFT_eSPI/User_Setup.h"
+          CONF="$LIB/NimBLE-Arduino/src/nimconfig.h"
+          sed -i -E 's@^[[:space:]]*//[[:space:]]*(#define CONFIG_BT_NIMBLE_ROLE_(CENTRAL|PERIPHERAL|BROADCASTER)_DISABLED)@\1@' "$CONF"
+          echo "Active role switches in nimconfig.h:"
+          grep -E '^#define CONFIG_BT_NIMBLE_ROLE_' "$CONF"
+          test "$(grep -cE '^#define CONFIG_BT_NIMBLE_ROLE_(CENTRAL|PERIPHERAL|BROADCASTER)_DISABLED' "$CONF")" = 3
+
+      - name: Compile
+        run: |
+          mkdir -p sketch/cyd2_weather_clock out
+          cp cyd2_weather_clock.ino sketch/cyd2_weather_clock/
+          arduino-cli compile \
+            --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs,FlashMode=dio \
+            --output-dir out sketch/cyd2_weather_clock
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cyd2-firmware
+          path: out/cyd2_weather_clock.ino.bin

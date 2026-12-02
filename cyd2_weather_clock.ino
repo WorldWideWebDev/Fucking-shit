@@ -75,6 +75,10 @@ const int SCR_W = 480;
 const int SCR_H = 320;
 const int RIGHT_X    = SCR_W - 8;  // right margin
 
+// Month grid of the calendar screen (defined up here because the Arduino build declares
+// every function at the top of the sketch, and calLayout() returns this type).
+struct CalLayout { long first; int lead, days, rows, ch; };
+
 // ---- settings editable in the web UI (stored in flash) ----
 struct Settings {
   String city      = "Graz";
@@ -1205,7 +1209,6 @@ void drawBusPage(const tm& t) {
 
 // Grid of the month calendar, shared by drawing and by the tap on a day.
 const int CAL_X0 = 4, CAL_CW = 40, CAL_TOP = 92;
-struct CalLayout { long first; int lead, days, rows, ch; };
 CalLayout calLayout(const tm& t) {
   CalLayout L;
   int y = t.tm_year + 1900, mo = t.tm_mon + 1;

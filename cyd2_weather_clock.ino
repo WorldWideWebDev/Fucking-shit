@@ -11,6 +11,9 @@
   - Indoor readings from the ESP_weather station (its /json address is set on the settings page)
   - Up to two Bluetooth thermometers read directly (no hub needed): SwitchBot Meter family,
     Xiaomi Mijia LYWSD03MMC with pvvx/ATC custom firmware, and BTHome v2 sensors
+  - Sleep screen: analog clock with date, indoor + outdoor temperature and the next bin collection.
+    Comes on after a few minutes without touch (settings page, 0 = off); a touch wakes the display.
+  - Calendar screen: tap a day to see everything on it (bins, holidays, school holidays); tap again to close.
   - Extra screens: bin collection (Hitzendorf Bereich C), bus 711 departures, month calendar.
     Screens change automatically, by swiping, with the BOOT button, or from the web page.
     Swipe left = next screen, swipe right = previous. Swiping needs the touch calibration:
@@ -59,7 +62,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-11-29e CYD2 3.5\" (480x320, Wischen)";
+const char* FW_VERSION = "2026-12-03 CYD2 3.5\" (Analoguhr + Kalender-Tipp)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -90,6 +93,7 @@ struct Settings {
   int    textLevel = 2;       // 0 soft, 1 normal, 2 bright
   String inUrl     = "http://192.168.0.130/json";   // indoor station, empty = off
   int    cycleSec  = 15;      // automatic screen change in seconds, 0 = off
+  int    sleepMin  = 2;       // analog clock sleep screen after this many minutes without touch, 0 = off
   String inName    = "Wohnzimmer";  // name of the ESP_weather room
   bool   sbOn      = true;          // read a SwitchBot meter over Bluetooth
   String sbName    = "Büro";        // name of the SwitchBot room
@@ -586,6 +590,9 @@ bool     forceWeather = true;
 bool     needRedraw = false;
 int      lastSec = -1, lastMin = -1, lastDay = -1;
 uint32_t nextWeather = 0;
+bool     sleeping = false;          // analog clock sleep screen is showing
+uint32_t lastActivity = 0;          // millis() of the last touch / manual screen change
+int      calSel = 0;                // day of the month opened on the calendar screen, 0 = none
 
 // ---------------- settings storage ----------------
 void loadSettings() {
@@ -606,6 +613,7 @@ void loadSettings() {
   cfg.textLevel = prefs.getInt("txt", cfg.textLevel);
   cfg.inUrl     = prefs.getString("inUrl", cfg.inUrl);
   cfg.cycleSec  = prefs.getInt("cycS", cfg.cycleSec);
+  cfg.sleepMin  = prefs.getInt("slpM", cfg.sleepMin);
   cfg.inName    = prefs.getString("inName", cfg.inName);
   cfg.sbOn      = prefs.getBool("sbOn", cfg.sbOn);
   cfg.sbName    = prefs.getString("sbName", cfg.sbName);
@@ -638,6 +646,7 @@ void saveSettings() {
   prefs.putInt("txt", cfg.textLevel);
   prefs.putString("inUrl", cfg.inUrl);
   prefs.putInt("cycS", cfg.cycleSec);
+  prefs.putInt("slpM", cfg.sleepMin);
   prefs.putString("inName", cfg.inName);
   prefs.putBool("sbOn", cfg.sbOn);
   prefs.putString("sbName", cfg.sbName);
@@ -834,6 +843,7 @@ const int FC_LINE = 252, FC_Y = 254;
 void drawIndoorLine();
 
 void drawHeader(const tm& t) {
+  if (sleeping) return;
   static const char* WT[]  = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
   static const char* MON[] = {"Jan", "Feb", "Mrz", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"};
   char buf[32];
@@ -916,6 +926,7 @@ int roomList(int* out) {
 }
 
 void drawIndoorLine() {
+  if (sleeping) return;
   int rooms[3], n = roomList(rooms);
   tft.fillRect(HDR_SPLIT, 0, SCR_W - HDR_SPLIT, 31, C_BG);
   if (!n) return;
@@ -955,7 +966,7 @@ void drawClock(const tm& t, bool full) {
 }
 
 void drawCurrent() {
-  if (page != PAGE_WEATHER) return;
+  if (page != PAGE_WEATHER || sleeping) return;
   tft.fillRect(0, CUR_Y, SCR_W, CUR_H, C_BG);
   if (!wx.valid) {
     tft.setTextDatum(MC_DATUM);
@@ -997,7 +1008,7 @@ void drawCurrent() {
 }
 
 void drawForecast(const tm& now) {
-  if (page != PAGE_WEATHER) return;
+  if (page != PAGE_WEATHER || sleeping) return;
   tft.fillRect(0, FC_Y, SCR_W, SCR_H - FC_Y, C_BG);
   if (!wx.valid) return;
   static const char* DAYS[] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
@@ -1028,7 +1039,7 @@ uint16_t bannerColor() { return rgb(196, 40, 40); }
 
 // Weather screen: red strip between clock and current weather when a bin is due soon.
 void drawWeatherStrip(const tm* t) {
-  if (page != PAGE_WEATHER) return;
+  if (page != PAGE_WEATHER || sleeping) return;
   String r = t ? binReminder(dayNumber(*t)) : String();
   tft.fillRect(0, STRIP_Y, SCR_W, STRIP_H, r.length() ? bannerColor() : C_BG);
   if (r.length()) {
@@ -1192,6 +1203,86 @@ void drawBusPage(const tm& t) {
   tft.drawString(foot, RIGHT_X, SCR_H - 2, 2);
 }
 
+// Grid of the month calendar, shared by drawing and by the tap on a day.
+const int CAL_X0 = 4, CAL_CW = 40, CAL_TOP = 92;
+struct CalLayout { long first; int lead, days, rows, ch; };
+CalLayout calLayout(const tm& t) {
+  CalLayout L;
+  int y = t.tm_year + 1900, mo = t.tm_mon + 1;
+  L.first = dayNumber(y, mo, 1);
+  L.lead  = (weekdayOf(L.first) + 6) % 7;                // Monday = 0
+  L.days  = (int)(dayNumber(mo == 12 ? y + 1 : y, mo == 12 ? 1 : mo + 1, 1) - L.first);
+  L.rows  = (L.lead + L.days + 6) / 7;
+  L.ch    = L.rows > 5 ? 37 : 42;
+  return L;
+}
+
+// Right side of the calendar screen when a day is tapped: everything on that day.
+void drawCalDetail(const tm& t, int day, int px) {
+  static const char* MONTHS[] = {"Jaenner", "Februar", "Maerz", "April", "Mai", "Juni", "Juli",
+                                 "August", "September", "Oktober", "November", "Dezember"};
+  static const char* WDAY[] = {"SONNTAG", "MONTAG", "DIENSTAG", "MITTWOCH", "DONNERSTAG", "FREITAG", "SAMSTAG"};
+  int y = t.tm_year + 1900, mo = t.tm_mon + 1;
+  long today = dayNumber(t), dn = dayNumber(y, mo, day);
+  int wd = weekdayOf(dn), dd = (int)(dn - today);
+  uint16_t red = rgb(255, 95, 95);
+  const uint16_t dotCol[3] = {rgb(165, 168, 175), rgb(230, 60, 60), rgb(250, 205, 0)};
+  const int rx = (px + SCR_W) / 2;
+  tft.fillRoundRect(px - 2, 34, SCR_W - px, SCR_H - 38, 8, C_LINE);
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(C_TEXT, C_LINE);
+  tft.drawString(WDAY[wd], rx, 40, 4);
+  tft.setTextColor(dd == 0 ? C_ACCENT : C_TEXT, C_LINE);
+  tft.drawString(String(day), rx, 68, 8);
+  tft.setTextColor(C_DIM, C_LINE);
+  tft.drawString(MONTHS[t.tm_mon], rx, 146, 4);
+  char rel[24];
+  if (dd == 0)       strcpy(rel, "heute");
+  else if (dd == 1)  strcpy(rel, "morgen");
+  else if (dd == 2)  strcpy(rel, "uebermorgen");
+  else if (dd == -1) strcpy(rel, "gestern");
+  else if (dd > 0)   snprintf(rel, sizeof rel, "in %d Tagen", dd);
+  else               snprintf(rel, sizeof rel, "vor %d Tagen", -dd);
+  tft.drawString(rel, rx, 174, 2);
+
+  int ey = 198, items = 0;
+  auto item = [&](const char* text, uint16_t col, int dot) {
+    if (items >= 4) return;
+    int nx = px + 6;
+    if (dot >= 0) { tft.fillCircle(px + 12, ey + 12, 6, dotCol[dot]); nx = px + 24; }
+    int font = fitFont(text, SCR_W - 8 - nx);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(col, C_LINE);
+    tft.drawString(text, nx, ey + (font == 4 ? 0 : font == 2 ? 4 : 8), font);
+    ey += 28; items++;
+  };
+  for (int b = 0; b < 3; b++) if (binOnDay(b, dn)) item(BINS[b].tftName, C_TEXT, b);
+  const char* h = holidayName(y, mo, day);
+  if (h) item(h, red, -1);
+  const char* sp = specialDayName(y, mo, day);
+  if (sp) item(sp, C_ACCENT, -1);
+  if (wd != 0 && wd != 6 && !h && isSchoolFree(dn)) item("Schulfrei / Ferien", C_DIM, -1);
+  if (!items) item(wd == 0 || wd == 6 ? "Wochenende" : "Keine Termine", C_DIM, -1);
+}
+
+// Tap on the calendar screen: open / close a day. Returns true if the tap was used.
+bool calendarTap(int x, int y) {
+  struct tm t;
+  if (page != PAGE_CAL || !getLocalTime(&t, 0)) return false;
+  CalLayout L = calLayout(t);
+  int col = (x - CAL_X0) / CAL_CW, row = (y - (CAL_TOP - 4)) / L.ch;
+  int day = 0;
+  if (x >= CAL_X0 && col < 7 && y >= CAL_TOP - 4 && row < L.rows) {
+    int d = row * 7 + col - L.lead + 1;
+    if (d >= 1 && d <= L.days) day = d;
+  }
+  if (!day && !calSel) return false;
+  calSel = (day == calSel) ? 0 : day;                     // same day again or outside the grid = close
+  nextPageAt = millis() + MANUAL_HOLD_MS;
+  needRedraw = true;
+  return true;
+}
+
 // Month calendar (left) + today and the next events (right), like a desk e-paper calendar.
 // Holidays and Sundays in red, school holidays shaded, coloured dots for bin collections.
 void drawCalendarPage(const tm& t) {
@@ -1206,7 +1297,7 @@ void drawCalendarPage(const tm& t) {
   const uint16_t dotCol[3] = {rgb(165, 168, 175), rgb(230, 60, 60), rgb(250, 205, 0)};
 
   // ---------- left: month grid ----------
-  const int x0 = 4, cw = 40, top = 92;
+  const int x0 = CAL_X0, cw = CAL_CW, top = CAL_TOP;
   char title[24];
   snprintf(title, sizeof title, "%s %d", MONTHS[t.tm_mon], y);
   tft.setTextDatum(TL_DATUM);
@@ -1219,11 +1310,11 @@ void drawCalendarPage(const tm& t) {
     tft.setTextColor(c == 6 ? red : C_DIM, C_BG);
     tft.drawString(WD[c], x0 + c * cw + cw / 2, 70, 2);
   }
-  long first = dayNumber(y, mo, 1);
-  int lead = (weekdayOf(first) + 6) % 7;                 // Monday = 0
-  int days = (int)(dayNumber(mo == 12 ? y + 1 : y, mo == 12 ? 1 : mo + 1, 1) - first);
-  int rows = (lead + days + 6) / 7;
-  const int ch = rows > 5 ? 37 : 42;
+  CalLayout L = calLayout(t);
+  long first = L.first;
+  int lead = L.lead, days = L.days;
+  const int ch = L.ch;
+  if (calSel > days) calSel = 0;
 
   for (int d = 1; d <= days; d++) {
     int idx = lead + d - 1, col = idx % 7, row = idx / 7;
@@ -1246,10 +1337,15 @@ void drawCalendarPage(const tm& t) {
     for (int b = 0; b < 3; b++) if (binOnDay(b, dn)) which[n++] = b;
     for (int i = 0; i < n; i++)
       tft.fillCircle(cx + cw / 2 - (n - 1) * 5 + i * 10, cy + ch - 6, 3, dotCol[which[i]]);
+    if (d == calSel) {                                   // tapped day: accent frame
+      tft.drawRoundRect(cx + 1, cy - 3, cw - 2, ch - 1, 6, C_ACCENT);
+      tft.drawRoundRect(cx + 2, cy - 2, cw - 4, ch - 3, 5, C_ACCENT);
+    }
   }
 
-  // ---------- right: today + coming up ----------
+  // ---------- right: today + coming up, or the tapped day ----------
   const int px = 7 * cw + 12;                            // panel left edge
+  if (calSel) { drawCalDetail(t, calSel, px); return; }
   tft.drawFastVLine(px - 6, 36, SCR_H - 40, C_LINE);
   const int rx = (px + SCR_W) / 2;
   tft.setTextDatum(TC_DATUM);
@@ -1307,10 +1403,127 @@ void drawClock(const tm& t, bool full);
 void drawCurrent();
 void drawForecast(const tm& now);
 
+// ---------------- sleep screen: analog clock (left) + info (right) ----------------
+const int SL_CX = 160, SL_CY = 160, SL_R = 138;
+const int SL_PX = 334;                                   // info column
+
+void sleepHand(float a, int len, int tail, float w, uint16_t col) {
+  float s = sinf(a), c = cosf(a);
+  tft.drawWideLine(SL_CX - s * tail, SL_CY + c * tail, SL_CX + s * len, SL_CY - c * len, w, col, C_BG);
+}
+
+void drawSleepFace() {
+  tft.fillScreen(C_BG);
+  uint16_t minor = rgb(70, 80, 122);
+  for (int i = 0; i < 60; i++) {
+    float a = i * PI / 30, s = sinf(a), c = cosf(a);
+    bool big = i % 5 == 0;
+    int r0 = SL_R - (big ? 14 : 5);
+    tft.drawWideLine(SL_CX + s * r0, SL_CY - c * r0, SL_CX + s * SL_R, SL_CY - c * SL_R,
+                     big ? 4 : 1.5f, big ? C_TEXT : minor, C_BG);
+  }
+  tft.drawFastVLine(SL_PX - 12, 36, 248, C_LINE);
+}
+
+// Hands: hour + minute in text colour, ticking amber second hand. Only the old second
+// hand is erased each second (hour and minute when the minute changes), then all are
+// drawn again on top. The hands stay inside the tick ring, so the ticks never need repair.
+void drawSleepHands(const tm& t, bool reset) {
+  static float pH, pM, pS;
+  static bool have = false;
+  if (reset) have = false;
+  float aS = t.tm_sec * PI / 30;
+  float aM = t.tm_min * PI / 30;                          // minute hand moves once a minute: less redrawing
+  float aH = ((t.tm_hour % 12) + t.tm_min / 60.0f) * PI / 6;
+  if (have) {
+    sleepHand(pS, 120, 26, 6, C_BG);
+    if (pM != aM || pH != aH) { sleepHand(pM, 110, 14, 9, C_BG); sleepHand(pH, 72, 12, 12, C_BG); }
+  }
+  sleepHand(aH, 72, 12, 9, C_TEXT);
+  sleepHand(aM, 110, 14, 6, C_TEXT);
+  sleepHand(aS, 120, 26, 2.5f, C_ACCENT);
+  tft.fillCircle(SL_CX, SL_CY, 6, C_ACCENT);
+  pH = aH; pM = aM; pS = aS; have = true;
+}
+
+// Right column: weekday, date, indoor, outdoor, next bin collection.
+void drawSleepInfo(const tm& t) {
+  static const char* WDAY[] = {"SONNTAG", "MONTAG", "DIENSTAG", "MITTWOCH", "DONNERSTAG", "FREITAG", "SAMSTAG"};
+  static const char* MONTHS[] = {"Jaenner", "Februar", "Maerz", "April", "Mai", "Juni", "Juli",
+                                 "August", "September", "Oktober", "November", "Dezember"};
+  const int x = SL_PX, w = SCR_W - x - 4;
+  tft.fillRect(x, 30, w + 4, SCR_H - 34, C_BG);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString(WDAY[t.tm_wday], x, 40, 2);
+  char b[32];
+  snprintf(b, sizeof b, "%d. %s", t.tm_mday, MONTHS[t.tm_mon]);
+  tft.setTextColor(C_TEXT, C_BG);
+  tft.drawString(b, x, 60, fitFont(b, w));
+  tft.drawFastHLine(x, 96, w, C_LINE);
+
+  auto temp = [&](float v, int y) {                       // "23.6 °C" in font 4
+    char s[12];
+    snprintf(s, sizeof s, "%.1f", v);
+    tft.setTextColor(C_TEXT, C_BG);
+    tft.drawString(s, x, y, 4);
+    int tx = x + tft.textWidth(s, 4);
+    drawDegree(tx + 5, y + 5, 3, C_TEXT);
+    tft.drawString("C", tx + 10, y, 4);
+  };
+  int y = 108;
+  if (cfg.inUrl.length()) {
+    String n = screenText(cfg.inName);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(n.length() ? n : String("Innen"), x, y, 2);
+    if (indoorFresh()) temp(in.temp, y + 18);
+    else { tft.setTextColor(C_DIM, C_BG); tft.drawString("--", x, y + 18, 4); }
+    y += 56;
+  }
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("Aussen", x, y, 2);
+  if (wx.valid) {
+    temp(wx.temp, y + 18);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(wmoText(wx.code), x, y + 46, 2);
+  } else {
+    tft.drawString("--", x, y + 18, 4);
+  }
+
+  // next bin collection (within 14 days), red when it is due tomorrow / the day after
+  long today = dayNumber(t);
+  int best = -1, bd = 999, by = 0, bm = 0, bdd = 0;
+  for (int i = 0; i < 3; i++) {
+    int yy, mm, dd2;
+    int d = nextBin(i, today, yy, mm, dd2);
+    if (d >= 0 && d < bd) { bd = d; best = i; by = yy; bm = mm; bdd = dd2; }
+  }
+  if (best >= 0 && bd <= 14) {
+    char when[16];
+    if (bd == 0)      strcpy(when, "heute");
+    else if (bd == 1) strcpy(when, "morgen");
+    else              snprintf(when, sizeof when, "%s %d.%d.", WD_SHORT[weekdayOf(dayNumber(by, bm, bdd))], bdd, bm);
+    snprintf(b, sizeof b, "%s %s", BINS[best].tftName, when);
+    bool soon = bd <= REMINDER_DAYS;
+    uint16_t bg = soon ? bannerColor() : C_LINE;
+    tft.fillRoundRect(x - 2, 254, w + 4, 30, 15, bg);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(soon ? C_WHITE : C_TEXT, bg);
+    tft.drawString(b, x + w / 2, 269, fitFont(b, w - 8) == 4 ? 2 : fitFont(b, w - 8));
+  }
+}
+
 // Full redraw of the current screen.
 void drawPage() {
   struct tm t;
   bool ht = getLocalTime(&t, 0);
+  if (sleeping) {
+    if (!ht) { tft.fillScreen(C_BG); bootMessage("Warte auf Uhrzeit..."); return; }
+    drawSleepFace();
+    drawSleepHands(t, true);
+    drawSleepInfo(t);
+    return;
+  }
   if (page == PAGE_WEATHER) {
     drawFrame();
     drawCurrent();
@@ -1334,6 +1547,8 @@ uint32_t pageDwellMs(int p) {
 }
 
 void showPage(int p, bool manual) {
+  if (manual) { lastActivity = millis(); sleeping = false; }
+  calSel = 0;
   page = ((p % PAGE_COUNT) + PAGE_COUNT) % PAGE_COUNT;
   nextPageAt = millis() + (manual ? MANUAL_HOLD_MS : pageDwellMs(page));
   needRedraw = true;
@@ -1371,6 +1586,7 @@ void serviceTouch() {
   static uint8_t upCount = 0, n = 0;
   static uint16_t ring[4][2];         // last raw samples, the end point is taken a bit before lift-off
   static uint16_t start[2];
+  static bool woke = false;           // this touch woke the display: it is not a swipe or tap
   if ((int32_t)(millis() - nextPoll) < 0) return;
   nextPoll = millis() + 15;
 
@@ -1382,7 +1598,11 @@ void serviceTouch() {
   if (z > SWIPE_Z_MIN) {
     uint16_t rx, ry;
     tft.getTouchRaw(&rx, &ry);
-    if (!down) { down = true; n = 0; downAt = millis(); }
+    if (!down) {
+      down = true; n = 0; downAt = millis();
+      if (sleeping) { showPage(PAGE_WEATHER, true); woke = true; }
+    }
+    lastActivity = millis();
     if (n == 2) { start[0] = rx; start[1] = ry; }      // skip the first, noisy samples
     ring[n % 4][0] = rx; ring[n % 4][1] = ry;
     if (n < 250) n++;
@@ -1392,6 +1612,7 @@ void serviceTouch() {
   }
   if (!down || ++upCount < 5) return;  // lifted for ~75 ms = gesture finished
   down = false;
+  if (woke) { woke = false; lastGesture = "aufgeweckt"; return; }
   if (n < 4) { lastGesture = "zu kurz (" + String(n) + " Messungen)"; return; }
   uint16_t sx = start[0], sy = start[1];
   uint16_t ex = ring[(n - 2) % 4][0], ey = ring[(n - 2) % 4][1];
@@ -1405,7 +1626,9 @@ void serviceTouch() {
   const char* what = "kein Wischen";
   bool horiz = abs(dx) >= abs(dy);
   int d = horiz ? dx : dy;
-  if (abs(d) >= SWIPE_MIN_PX) {
+  if (abs(dx) < 25 && abs(dy) < 25 && millis() - downAt < 800) {      // a tap
+    what = calendarTap((x0 + x1) / 2, (y0 + y1) / 2) ? "Tipp: Kalendertag" : "Tipp";
+  } else if (abs(d) >= SWIPE_MIN_PX) {
     what = horiz ? (d < 0 ? "nach links: weiter" : "nach rechts: zurück")
                  : (d < 0 ? "nach oben: weiter" : "nach unten: zurück");
     showPage(page + (d < 0 ? 1 : -1), true);
@@ -1438,6 +1661,7 @@ void runTouchCalibration() {
   touchCalOk = true;
   saveTouchCal();
   tft.setTouch(touchCal);
+  lastActivity = millis();
   tft.fillScreen(C_BG);
   bootMessage("Touch kalibriert - jetzt wischen");
   uint32_t t0 = millis();                                  // wait until the stylus is lifted
@@ -1563,6 +1787,12 @@ void handleApi() {
   j["reset"]  = resetReasonText();
   j["bl"]     = "GPIO " + String(cfg.blPin) + ", Stufe " + String(curBL) + "/255";
   j["fw"]     = FW_VERSION;
+  if (cfg.sleepMin <= 0) j["sleep"] = "aus";
+  else if (sleeping)     j["sleep"] = "Analoguhr wird angezeigt";
+  else {
+    long left = (long)cfg.sleepMin * 60 - (long)((millis() - lastActivity) / 1000);
+    j["sleep"] = "wach, Analoguhr in " + String(left > 0 ? left : 0) + " s";
+  }
   {
     String ts = touchCalOk ? String("kalibriert") : String("nicht kalibriert (die erste Berührung startet die Kalibrierung)");
     if (lastTouchAt) {
@@ -1904,6 +2134,7 @@ void handleRoot() {
          "<tr><td>Thermometer 1</td><td id='sbst'>…</td></tr>"
          "<tr><td>Thermometer 2</td><td id='bt2st'>…</td></tr>"
          "<tr><td>Touch</td><td id='touch'>…</td></tr>"
+         "<tr><td>Ruhebildschirm</td><td id='sleep'>…</td></tr>"
          "<tr><td>IP</td><td id='ip'>…</td></tr>"
          "<tr><td>WLAN-Signal</td><td id='rssi'>…</td></tr>"
          "<tr><td>Speicher</td><td id='heap'>…</td></tr>"
@@ -1920,6 +2151,7 @@ void handleRoot() {
   h += F("<div class='card'><h2>Einstellungen</h2><form method='post' action='/save'>");
   h += "<label>Raumname der Innenstation</label><input name='inName' maxlength='20' value='" + esc(cfg.inName) + "'>";
   h += "<label>Innenstation (Adresse der JSON-Daten, leer = aus)</label><input name='inUrl' maxlength='96' placeholder='http://192.168.0.130/json' value='" + esc(cfg.inUrl) + "'>";
+  h += "<label>Ruhebildschirm (Analoguhr) nach … Minuten ohne Berührung (0 = aus)</label><input type='number' min='0' max='120' name='slpM' value='" + String(cfg.sleepMin) + "'>";
   h += "<label>Bildschirme automatisch wechseln alle … Sekunden (0 = aus, Wetter bleibt doppelt so lange)</label><input type='number' min='0' max='600' name='cycS' value='" + String(cfg.cycleSec) + "'>";
   h += "<label class='chk'><input type='checkbox' name='sbOn' value='1'" + String(cfg.sbOn ? " checked" : "") +
        "> Bluetooth-Thermometer lesen (SwitchBot, Mijia mit pvvx-Firmware, BTHome)</label>";
@@ -1980,6 +2212,7 @@ void handleRoot() {
          "<a class='btn alt' href='/update'>Firmware-Update</a>"
          "<a class='btn alt' href='/restart' onclick=\"return confirm('Gerät neu starten?')\">Neustart</a>"
          "<p class='small'>Auf dem Display nach links oder oben wischen = nächster Bildschirm, nach rechts oder unten = zurück. "
+         "Im Kalender einen Tag antippen = Details. Auf der Analoguhr: antippen = aufwecken. "
          "Rohdaten: <a style='color:#ffb84d' href='/api'>/api</a>. "
          "Der Status aktualisiert sich alle 5 s.</p></div>");
 
@@ -2013,6 +2246,7 @@ void handleSave() {
   cfg.accent    = constrain(server.arg("acc").toInt(), 0, 3);
   cfg.textLevel = constrain(server.arg("txt").toInt(), 0, 2);
   if (server.hasArg("cycS")) cfg.cycleSec = constrain(server.arg("cycS").toInt(), 0, 600);
+  if (server.hasArg("slpM")) cfg.sleepMin = constrain(server.arg("slpM").toInt(), 0, 120);
   if (server.hasArg("inName")) { cfg.inName = server.arg("inName").substring(0, 20); cfg.inName.trim(); }
   if (server.hasArg("sbName")) { cfg.sbName = server.arg("sbName").substring(0, 20); cfg.sbName.trim(); }
   if (server.hasArg("bt2Name")) { cfg.bt2Name = server.arg("bt2Name").substring(0, 20); cfg.bt2Name.trim(); }
@@ -2302,11 +2536,19 @@ void loop() {
   // Touch: swipe left / right = next / previous screen
   serviceTouch();
 
-  // automatic screen change
-  if (cfg.cycleSec > 0 && !apMode && (int32_t)(millis() - nextPageAt) >= 0) showPage(page + 1, false);
+  // automatic screen change (not while the analog clock is showing)
+  if (cfg.cycleSec > 0 && !apMode && !sleeping && (int32_t)(millis() - nextPageAt) >= 0) showPage(page + 1, false);
 
   struct tm t;
   bool haveTime = getLocalTime(&t, 0);
+
+  // No touch for a while: analog clock sleep screen
+  if (!sleeping && cfg.sleepMin > 0 && !apMode && haveTime &&
+      millis() - lastActivity > (uint32_t)cfg.sleepMin * 60000UL) {
+    sleeping = true;
+    calSel = 0;
+    needRedraw = true;
+  }
 
   if (needRedraw) {
     needRedraw = false;
@@ -2320,7 +2562,10 @@ void loop() {
     lastSec = t.tm_sec;
     bool newMin = (t.tm_min != lastMin);
     bool newDay = (t.tm_mday != lastDay);
-    if (page == PAGE_WEATHER) {
+    if (sleeping) {
+      drawSleepHands(t, false);
+      if (newMin) drawSleepInfo(t);
+    } else if (page == PAGE_WEATHER) {
       drawClock(t, newMin);
       if (newMin) { drawHeader(t); drawWeatherStrip(&t); }
       if (newDay) drawForecast(t);
@@ -2371,7 +2616,7 @@ void loop() {
     bool wasFresh = indoorFresh();
     bool ok = fetchIndoor();
     nextIndoor = millis() + INDOOR_INTERVAL_MS;
-    if ((ok || wasFresh != indoorFresh()) && haveTime) drawHeader(t);
+    if ((ok || wasFresh != indoorFresh()) && haveTime) { drawHeader(t); if (sleeping) drawSleepInfo(t); }
   }
 
   if (forceWeather || (int32_t)(millis() - nextWeather) >= 0) {
@@ -2380,7 +2625,7 @@ void loop() {
     nextWeather = millis() + (ok ? WEATHER_INTERVAL_MS : WEATHER_RETRY_MS);
     if (ok) {
       drawCurrent();
-      if (haveTime) { drawForecast(t); drawHeader(t); }
+      if (haveTime) { drawForecast(t); drawHeader(t); if (sleeping) drawSleepInfo(t); }
     }
   }
 

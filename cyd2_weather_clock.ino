@@ -62,7 +62,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-12-03 CYD2 3.5\" (Analoguhr + Kalender-Tipp)";
+const char* FW_VERSION = "2026-12-14 CYD2 3.5\" (Umlaute)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -110,6 +110,64 @@ struct Settings {
 const int BL_PIN_CHOICES[] = {27, 21, 22, 32, 33, 25, 26, 5, 18, 19, 23};
 
 TFT_eSPI tft = TFT_eSPI();
+
+// ---- umlauts on the screen ----
+// The built-in fonts only have plain ASCII letters. drawText() draws "ä" as "a" plus two
+// dots above it (also ö, ü, Ä, Ö, Ü); "ß" becomes "ss". textW() measures the same way.
+// Every text on the screen goes through these two, so texts can be written normally.
+String plainTextMarks(const String& s, int16_t* marks, bool* caps, int* nMarks) {
+  String o;
+  int n = 0;
+  for (unsigned i = 0; i < s.length(); i++) {
+    uint8_t c = s[i];
+    if (c == 0xC3 && i + 1 < s.length()) {
+      uint8_t d = s[++i];
+      char base = 0; bool cap = false;
+      switch (d) {
+        case 0xA4: base = 'a'; break;  case 0xB6: base = 'o'; break;  case 0xBC: base = 'u'; break;
+        case 0x84: base = 'A'; cap = true; break;  case 0x96: base = 'O'; cap = true; break;
+        case 0x9C: base = 'U'; cap = true; break;
+        case 0x9F: o += "ss"; continue;
+        default: continue;                                  // other accented letters: left out
+      }
+      if (marks && n < 8) { marks[n] = o.length(); caps[n] = cap; n++; }
+      o += base;
+    } else if (c >= 0x80) {
+      while (i + 1 < s.length() && ((uint8_t)s[i + 1] & 0xC0) == 0x80) i++;   // skip other UTF-8 signs
+    } else {
+      o += (char)c;
+    }
+  }
+  if (nMarks) *nMarks = n;
+  return o;
+}
+
+String plainText(const String& s) { return plainTextMarks(s, nullptr, nullptr, nullptr); }
+
+int16_t textW(const String& s, uint8_t font) { return tft.textWidth(plainText(s), font); }
+
+int16_t drawText(const String& s, int32_t x, int32_t y, uint8_t font) {
+  int16_t marks[8]; bool caps[8]; int n = 0;
+  String p = plainTextMarks(s, marks, caps, &n);
+  int16_t w = tft.drawString(p, x, y, font);
+  if (!n || font < 1 || font > 4) return w;
+  // top-left corner of the text, from the datum
+  uint8_t dt = tft.getTextDatum();
+  int16_t tw = tft.textWidth(p, font), th = tft.fontHeight(font);
+  int32_t left = x - (dt % 3 == 1 ? tw / 2 : dt % 3 == 2 ? tw : 0);
+  int32_t top  = y - (dt / 3 == 1 ? th / 2 : dt / 3 == 2 ? th : 0);
+  // dot size, spacing and height for small letters / capitals, per font
+  int ds = font == 4 ? 3 : font == 2 ? 2 : 1;
+  int gap = font == 4 ? 3 : font == 2 ? 2 : 1;
+  for (int i = 0; i < n; i++) {
+    int32_t cx = left + tft.textWidth(p.substring(0, marks[i]), font) +
+                 tft.textWidth(p.substring(marks[i], marks[i] + 1), font) / 2;
+    int32_t dy = top + (font == 4 ? (caps[i] ? 0 : 5) : font == 2 ? (caps[i] ? 0 : 2) : 0);
+    tft.fillRect(cx - gap - ds, dy, ds, ds, tft.textcolor);
+    tft.fillRect(cx + gap, dy, ds, ds, tft.textcolor);
+  }
+  return w;
+}
 WebServer server(80);
 Preferences prefs;
 
@@ -407,9 +465,7 @@ void bleService() {
 
 // For the screen font, which has no umlauts
 String screenText(String s) {
-  s.replace("ä", "ae"); s.replace("ö", "oe"); s.replace("ü", "ue");
-  s.replace("Ä", "Ae"); s.replace("Ö", "Oe"); s.replace("Ü", "Ue"); s.replace("ß", "ss");
-  return s;
+  return s;                     // drawText() now draws umlauts itself
 }
 
 // =====================================================================
@@ -468,7 +524,7 @@ const BusTable BUS_TO_HOME[4] = {TBL(RIED_SCHOOL), TBL(RIED_SATURDAY), TBL(RIED_
 
 struct BinType { const char* tftName; const char* webName; const BinDate* list; int n; };
 const BinType BINS[3] = {
-  {"Restmuell",   "Restmüll",    RESTMUELL,   (int)(sizeof(RESTMUELL) / sizeof(RESTMUELL[0]))},
+  {"Restmüll",    "Restmüll",    RESTMUELL,   (int)(sizeof(RESTMUELL) / sizeof(RESTMUELL[0]))},
   {"Altpapier",   "Altpapier",   ALTPAPIER,   (int)(sizeof(ALTPAPIER) / sizeof(ALTPAPIER[0]))},
   {"Gelber Sack", "Gelber Sack", GELBER_SACK, (int)(sizeof(GELBER_SACK) / sizeof(GELBER_SACK[0]))},
 };
@@ -513,7 +569,7 @@ String binReminder(long today) {
     if (d >= 1 && d <= REMINDER_DAYS) {
       if (s.length()) s += ", ";
       s += BINS[i].tftName;
-      s += d == 1 ? String(" morgen") : d == 2 ? String(" uebermorgen") : " in " + String(d) + " Tagen";
+      s += d == 1 ? String(" morgen") : d == 2 ? String(" übermorgen") : " in " + String(d) + " Tagen";
     }
   }
   return s;
@@ -530,8 +586,8 @@ long easterDay(int y) {
 const char* holidayName(int y, int m, int d) {
   struct Fixed { uint8_t m, d; const char* name; };
   static const Fixed FIXED[] = {
-    {1, 1, "Neujahr"}, {1, 6, "Hl. Drei Koenige"}, {5, 1, "Staatsfeiertag"}, {8, 15, "Mariae Himmelfahrt"},
-    {10, 26, "Nationalfeiertag"}, {11, 1, "Allerheiligen"}, {12, 8, "Mariae Empfaengnis"},
+    {1, 1, "Neujahr"}, {1, 6, "Hl. Drei Könige"}, {5, 1, "Staatsfeiertag"}, {8, 15, "Mariä Himmelfahrt"},
+    {10, 26, "Nationalfeiertag"}, {11, 1, "Allerheiligen"}, {12, 8, "Mariä Empfängnis"},
     {12, 25, "Christtag"}, {12, 26, "Stefanitag"}};
   for (auto& f : FIXED) if (f.m == m && f.d == d) return f.name;
   long dn = dayNumber(y, m, d), e = easterDay(y);
@@ -752,8 +808,8 @@ String esc(const String& s) {
 
 // Largest built-in font (4, then 2) in which the text fits into maxW pixels.
 int fitFont(const String& s, int maxW) {
-  if (tft.textWidth(s, 4) <= maxW) return 4;
-  if (tft.textWidth(s, 2) <= maxW) return 2;
+  if (textW(s, 4) <= maxW) return 4;
+  if (textW(s, 2) <= maxW) return 2;
   return 1;
 }
 
@@ -855,7 +911,7 @@ void drawHeader(const tm& t) {
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(C_DIM, C_BG);
   tft.setTextPadding(HDR_SPLIT - 10);
-  tft.drawString(buf, 8, HDR_Y, 4);
+  drawText(buf, 8, HDR_Y, 4);
   tft.setTextPadding(0);
 
   tft.fillRect(HDR_SPLIT, 0, SCR_W - HDR_SPLIT, 31, C_BG);
@@ -865,7 +921,7 @@ void drawHeader(const tm& t) {
   if (wx.valid) { right += "  akt. "; right += wx.updated; }
   tft.setTextDatum(TR_DATUM);
   tft.setTextColor(WiFi.status() == WL_CONNECTED ? C_DIM : rgb(255, 70, 70), C_BG);
-  tft.drawString(right, RIGHT_X, HDR_Y, fitFont(right, RIGHT_X - HDR_SPLIT));
+  drawText(right, RIGHT_X, HDR_Y, fitFont(right, RIGHT_X - HDR_SPLIT));
 }
 
 // Top-right of the screen, e.g. "Wohnz. 21.6°C  45%  1024 hPa ▲" or "Buero 17.8°C  62%".
@@ -880,7 +936,7 @@ void drawRoomLine(String name, bool fresh, float temp, float hum, bool hasP, flo
   if (!fresh) {
     String s = name + " --";
     tft.setTextColor(C_DIM, C_BG);
-    tft.drawString(s, RIGHT_X - tft.textWidth(s, F), HDR_Y, F);
+    drawText(s, RIGHT_X - textW(s, F), HDR_Y, F);
     return;
   }
   char t[12], rest[24];
@@ -892,7 +948,7 @@ void drawRoomLine(String name, bool fresh, float temp, float hum, bool hasP, flo
     else                         snprintf(rest, sizeof rest, "  %d%%", (int)lroundf(hum));
   };
   auto width = [&](const String& label) {
-    return tft.textWidth(label + " ", F) + tft.textWidth(t, F) + 9 + tft.textWidth("C", F) + tft.textWidth(rest, F) + arrowW;
+    return textW(label + " ", F) + textW(t, F) + 9 + textW("C", F) + textW(rest, F) + arrowW;
   };
   const int MAXW = RIGHT_X - HDR_SPLIT - 4;
   String label = name;
@@ -906,12 +962,12 @@ void drawRoomLine(String name, bool fresh, float temp, float hum, bool hasP, flo
 
   int x = RIGHT_X - width(label);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(label + " ", x, HDR_Y, F);     x += tft.textWidth(label + " ", F);
+  drawText(label + " ", x, HDR_Y, F);     x += textW(label + " ", F);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(t, x, HDR_Y, F);               x += tft.textWidth(t, F);
+  drawText(t, x, HDR_Y, F);               x += textW(t, F);
   drawDegree(x + 4, HDR_Y + 5, 3, C_TEXT);      x += 9;
-  tft.drawString("C", x, HDR_Y, F);             x += tft.textWidth("C", F);
-  tft.drawString(rest, x, HDR_Y, F);            x += tft.textWidth(rest, F);
+  drawText("C", x, HDR_Y, F);             x += textW("C", F);
+  drawText(rest, x, HDR_Y, F);            x += textW(rest, F);
   if (arrowW) {
     int cx = x + 10, cy = HDR_Y + 11;
     if (change > 0.5f)       tft.fillTriangle(cx - 6, cy + 4, cx + 6, cy + 4, cx, cy - 6, C_ACCENT);   // rising
@@ -950,9 +1006,9 @@ void drawClock(const tm& t, bool full) {
   strftime(ss, sizeof ss, "%S", &t);
 
   tft.setTextSize(2);
-  int wHM = tft.textWidth("88:88", 7);
+  int wHM = textW("88:88", 7);
   tft.setTextSize(1);
-  int wS  = tft.textWidth("88", 6);
+  int wS  = textW("88", 6);
   int x0  = (SCR_W - (wHM + 14 + wS)) / 2;
 
   tft.setTextDatum(TL_DATUM);
@@ -960,12 +1016,12 @@ void drawClock(const tm& t, bool full) {
     tft.fillRect(x0, CLK_Y, wHM, 96, C_BG);
     tft.setTextSize(2);
     tft.setTextColor(C_TEXT);
-    tft.drawString(hm, x0, CLK_Y, 7);
+    drawText(hm, x0, CLK_Y, 7);
     tft.setTextSize(1);
   }
   tft.setTextColor(C_ACCENT, C_BG);
   tft.setTextPadding(wS);
-  tft.drawString(ss, x0 + wHM + 14, CLK_Y + 46, 6);
+  drawText(ss, x0 + wHM + 14, CLK_Y + 46, 6);
   tft.setTextPadding(0);
 }
 
@@ -976,11 +1032,11 @@ void drawCurrent() {
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_DIM, C_BG);
     if (apMode) {
-      tft.drawString("WLAN einrichten:", SCR_W / 2, CUR_Y + 14, 4);
-      tft.drawString(String("Netz ") + AP_NAME, SCR_W / 2, CUR_Y + 44, 4);
-      tft.drawString("dann http://192.168.4.1/settings", SCR_W / 2, CUR_Y + 72, 4);
+      drawText("WLAN einrichten:", SCR_W / 2, CUR_Y + 14, 4);
+      drawText(String("Netz ") + AP_NAME, SCR_W / 2, CUR_Y + 44, 4);
+      drawText("dann http://192.168.4.1/settings", SCR_W / 2, CUR_Y + 72, 4);
     } else {
-      tft.drawString("Lade Wetter...", SCR_W / 2, CUR_Y + 44, 4);
+      drawText("Lade Wetter...", SCR_W / 2, CUR_Y + 44, 4);
     }
     return;
   }
@@ -992,23 +1048,23 @@ void drawCurrent() {
   snprintf(buf, sizeof buf, "%d", t);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(t <= 0 ? C_COLD : C_TEXT, C_BG);
-  tft.drawString(buf, 120, CUR_Y + 2, 6);
-  int w = tft.textWidth(buf, 6);
+  drawText(buf, 120, CUR_Y + 2, 6);
+  int w = textW(buf, 6);
   drawDegree(120 + w + 10, CUR_Y + 10, 6, t <= 0 ? C_COLD : C_TEXT);
-  tft.drawString("C", 120 + w + 19, CUR_Y + 4, 4);
+  drawText("C", 120 + w + 19, CUR_Y + 4, 4);
 
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(wmoText(wx.code), 120, CUR_Y + 56, 4);
+  drawText(wmoText(wx.code), 120, CUR_Y + 56, 4);
 
   const int x = 300;
   tft.setTextColor(C_DIM, C_BG);
-  snprintf(buf, sizeof buf, "Gefuehlt %d", (int)lroundf(wx.feels));
-  tft.drawString(buf, x, CUR_Y + 2, 4);
-  drawDegree(x + tft.textWidth(buf, 4) + 5, CUR_Y + 8, 3, C_DIM);
+  snprintf(buf, sizeof buf, "Gefühlt %d", (int)lroundf(wx.feels));
+  drawText(buf, x, CUR_Y + 2, 4);
+  drawDegree(x + textW(buf, 4) + 5, CUR_Y + 8, 3, C_DIM);
   snprintf(buf, sizeof buf, "Feuchte %d%%", wx.humidity);
-  tft.drawString(buf, x, CUR_Y + 30, 4);
+  drawText(buf, x, CUR_Y + 30, 4);
   snprintf(buf, sizeof buf, "Wind %d km/h", (int)lroundf(wx.wind));
-  tft.drawString(buf, x, CUR_Y + 58, 4);
+  drawText(buf, x, CUR_Y + 58, 4);
 }
 
 void drawForecast(const tm& now) {
@@ -1021,7 +1077,7 @@ void drawForecast(const tm& now) {
     int cx = 60 + i * 120;
     tft.setTextDatum(TC_DATUM);
     tft.setTextColor(i == 0 ? C_ACCENT : C_DIM, C_BG);
-    tft.drawString(i == 0 ? "Heute" : DAYS[(now.tm_wday + i) % 7], cx, FC_Y + 1, 2);
+    drawText(i == 0 ? "Heute" : DAYS[(now.tm_wday + i) % 7], cx, FC_Y + 1, 2);
 
     drawIcon(cx - 30, FC_Y + 42, 20, wx.dCode[i], true);
 
@@ -1029,13 +1085,13 @@ void drawForecast(const tm& now) {
     tft.setTextDatum(TL_DATUM);
     snprintf(b, sizeof b, "%d", (int)lroundf(wx.dMax[i]));
     tft.setTextColor(C_TEXT, C_BG);
-    tft.drawString(b, cx + 2, FC_Y + 18, 4);
-    drawDegree(cx + 2 + tft.textWidth(b, 4) + 4, FC_Y + 24, 3, C_TEXT);
+    drawText(b, cx + 2, FC_Y + 18, 4);
+    drawDegree(cx + 2 + textW(b, 4) + 4, FC_Y + 24, 3, C_TEXT);
 
     snprintf(b, sizeof b, "%d", (int)lroundf(wx.dMin[i]));
     tft.setTextColor(C_COLD, C_BG);
-    tft.drawString(b, cx + 2, FC_Y + 40, 4);
-    drawDegree(cx + 2 + tft.textWidth(b, 4) + 4, FC_Y + 46, 3, C_COLD);
+    drawText(b, cx + 2, FC_Y + 40, 4);
+    drawDegree(cx + 2 + textW(b, 4) + 4, FC_Y + 46, 3, C_COLD);
   }
 }
 
@@ -1050,7 +1106,7 @@ void drawWeatherStrip(const tm* t) {
     String s = "Rausstellen: " + r;
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_WHITE, bannerColor());
-    tft.drawString(s, SCR_W / 2, STRIP_Y + STRIP_H / 2, fitFont(s, SCR_W - 16));
+    drawText(s, SCR_W / 2, STRIP_Y + STRIP_H / 2, fitFont(s, SCR_W - 16));
   } else {
     tft.drawFastHLine(8, STRIP_Y + STRIP_H / 2, SCR_W - 16, C_LINE);
   }
@@ -1074,17 +1130,17 @@ int drawPageTitle(const tm& t, const char* title, bool busBadge) {
     tft.fillRoundRect(8, 38, 70, 32, 7, blue);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_WHITE, blue);
-    tft.drawString("711", 43, 54, 4);
+    drawText("711", 43, 54, 4);
     tft.setTextDatum(TL_DATUM);
     x = 90;
   }
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(title, x, 42, 4);
+  drawText(title, x, 42, 4);
   char hm[6];
   strftime(hm, sizeof hm, "%H:%M", &t);
   tft.setTextDatum(TR_DATUM);
   tft.setTextColor(C_ACCENT, C_BG);
-  tft.drawString(hm, RIGHT_X, 42, 4);
+  drawText(hm, RIGHT_X, 42, 4);
 
   int y = 78;
   String r = binReminder(dayNumber(t));
@@ -1093,7 +1149,7 @@ int drawPageTitle(const tm& t, const char* title, bool busBadge) {
     tft.fillRoundRect(4, y, SCR_W - 8, 30, 8, bannerColor());
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_WHITE, bannerColor());
-    tft.drawString(s, SCR_W / 2, y + 15, fitFont(s, SCR_W - 24));
+    drawText(s, SCR_W / 2, y + 15, fitFont(s, SCR_W - 24));
     y += 36;
   } else {
     y += 6;
@@ -1102,7 +1158,7 @@ int drawPageTitle(const tm& t, const char* title, bool busBadge) {
 }
 
 void drawBinsPage(const tm& t) {
-  int y = drawPageTitle(t, "Muell  Bereich C", false);
+  int y = drawPageTitle(t, "Müll  Bereich C", false);
   long today = dayNumber(t);
   const uint16_t dot[3] = {rgb(85, 89, 95), rgb(217, 58, 58), rgb(242, 197, 0)};
   for (int i = 0; i < 3; i++) {
@@ -1113,7 +1169,7 @@ void drawBinsPage(const tm& t) {
 
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(C_TEXT, C_BG);
-    tft.drawString(BINS[i].tftName, 52, y + 4, 4);
+    drawText(BINS[i].tftName, 52, y + 4, 4);
 
     char date[24], rel[20];
     if (d < 0) {
@@ -1123,22 +1179,22 @@ void drawBinsPage(const tm& t) {
       snprintf(date, sizeof date, "%s %d.%d.%d", WD_SHORT[weekdayOf(dayNumber(by, bm, bd))], bd, bm, by);
       if (d == 0)      strcpy(rel, "heute");
       else if (d == 1) strcpy(rel, "morgen");
-      else if (d == 2) strcpy(rel, "uebermorgen");
+      else if (d == 2) strcpy(rel, "übermorgen");
       else             snprintf(rel, sizeof rel, "in %d Tagen", d);
     }
     tft.setTextColor(C_DIM, C_BG);
-    tft.drawString(date, 52, y + 32, 4);
+    drawText(date, 52, y + 32, 4);
     bool soon = d >= 0 && d <= REMINDER_DAYS;
-    int rw = tft.textWidth(rel, 4);
-    if (soon) {                       // red pill for "morgen" / "uebermorgen"
+    int rw = textW(rel, 4);
+    if (soon) {                       // red pill for "morgen" / "übermorgen"
       tft.fillRoundRect(RIGHT_X - rw - 20, y + 12, rw + 20, 32, 16, bannerColor());
       tft.setTextDatum(MC_DATUM);
       tft.setTextColor(C_WHITE, bannerColor());
-      tft.drawString(rel, RIGHT_X - (rw + 20) / 2, y + 28, 4);
+      drawText(rel, RIGHT_X - (rw + 20) / 2, y + 28, 4);
     } else {
       tft.setTextDatum(TR_DATUM);
       tft.setTextColor(C_DIM, C_BG);
-      tft.drawString(rel, RIGHT_X, y + 16, 4);
+      drawText(rel, RIGHT_X, y + 16, 4);
     }
     y += 64;
   }
@@ -1150,20 +1206,20 @@ void drawBusBlock(const tm& t, bool toCity, int y) {
   snprintf(label, sizeof label, "%s  >  %s", toCity ? BUS_STOP_HOME : BUS_STOP_CITY, toCity ? BUS_STOP_CITY : BUS_STOP_HOME);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(label, 8, y, 2);
+  drawText(label, 8, y, 2);
 
   uint16_t dep[3];
   int n = busNext(toCity, t, dep, 3);
   int now = t.tm_hour * 60 + t.tm_min;
   if (n == 0) {
     tft.setTextColor(C_TEXT, C_BG);
-    tft.drawString("Heute keine Fahrt mehr", 8, y + 24, 4);
+    drawText("Heute keine Fahrt mehr", 8, y + 24, 4);
     int f = busFirstTomorrow(toCity, t);
     if (f >= 0) {
       char b[32];
       snprintf(b, sizeof b, "Morgen ab %02d:%02d", f / 60, f % 60);
       tft.setTextColor(C_DIM, C_BG);
-      tft.drawString(b, 8, y + 56, 4);
+      drawText(b, 8, y + 56, 4);
     }
     return;
   }
@@ -1173,12 +1229,12 @@ void drawBusBlock(const tm& t, bool toCity, int y) {
     char b[8];
     snprintf(b, sizeof b, "%02d:%02d", m / 60, m % 60);
     tft.setTextColor(i == 0 ? C_ACCENT : C_TEXT, C_BG);
-    tft.drawString(b, x, y + 18, 6);
-    x += tft.textWidth(b, 6) + 4;
+    drawText(b, x, y + 18, 6);
+    x += textW(b, 6) + 4;
     if (dep[i] & VIA_S7) {               // small "S7" tag: change to the train
       tft.setTextColor(C_DIM, C_BG);
-      tft.drawString("S7", x, y + 46, 2);
-      x += tft.textWidth("S7", 2);
+      drawText("S7", x, y + 46, 2);
+      x += textW("S7", 2);
     }
     x += 28;
   }
@@ -1188,11 +1244,11 @@ void drawBusBlock(const tm& t, bool toCity, int y) {
     int m = dep[0] & 0x7FFF;
     snprintf(b, sizeof b, "in %d min, %02d:%02d mit Umstieg S7", m - now, m / 60, m % 60);
   }
-  else if (mins == 0)  strcpy(b, "faehrt jetzt");
-  else if (mins <= 90) snprintf(b, sizeof b, "naechster in %d min", mins);
-  else                 snprintf(b, sizeof b, "naechster in %d h %d min", mins / 60, mins % 60);
+  else if (mins == 0)  strcpy(b, "fährt jetzt");
+  else if (mins <= 90) snprintf(b, sizeof b, "nächster in %d min", mins);
+  else                 snprintf(b, sizeof b, "nächster in %d h %d min", mins / 60, mins % 60);
   tft.setTextColor(mins <= 10 ? C_ACCENT : C_DIM, C_BG);
-  tft.drawString(b, 8, y + 66, 4);
+  drawText(b, 8, y + 66, 4);
 }
 
 void drawBusPage(const tm& t) {
@@ -1204,7 +1260,7 @@ void drawBusPage(const tm& t) {
   tft.setTextColor(C_DIM, C_BG);
   String foot = String("Fahrplan: ") + TYPE[dayType(dayNumber(t))];
   if (BUS_EXAMPLE) foot += "  (BEISPIELZEITEN)";
-  tft.drawString(foot, RIGHT_X, SCR_H - 2, 2);
+  drawText(foot, RIGHT_X, SCR_H - 2, 2);
 }
 
 // Grid of the month calendar, shared by drawing and by the tap on a day.
@@ -1222,7 +1278,7 @@ CalLayout calLayout(const tm& t) {
 
 // Right side of the calendar screen when a day is tapped: everything on that day.
 void drawCalDetail(const tm& t, int day, int px) {
-  static const char* MONTHS[] = {"Jaenner", "Februar", "Maerz", "April", "Mai", "Juni", "Juli",
+  static const char* MONTHS[] = {"Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli",
                                  "August", "September", "Oktober", "November", "Dezember"};
   static const char* WDAY[] = {"SONNTAG", "MONTAG", "DIENSTAG", "MITTWOCH", "DONNERSTAG", "FREITAG", "SAMSTAG"};
   int y = t.tm_year + 1900, mo = t.tm_mon + 1;
@@ -1234,19 +1290,19 @@ void drawCalDetail(const tm& t, int day, int px) {
   tft.fillRoundRect(px - 2, 34, SCR_W - px, SCR_H - 38, 8, C_LINE);
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(C_TEXT, C_LINE);
-  tft.drawString(WDAY[wd], rx, 40, 4);
+  drawText(WDAY[wd], rx, 40, 4);
   tft.setTextColor(dd == 0 ? C_ACCENT : C_TEXT, C_LINE);
-  tft.drawString(String(day), rx, 68, 8);
+  drawText(String(day), rx, 68, 8);
   tft.setTextColor(C_DIM, C_LINE);
-  tft.drawString(MONTHS[t.tm_mon], rx, 146, 4);
+  drawText(MONTHS[t.tm_mon], rx, 146, 4);
   char rel[24];
   if (dd == 0)       strcpy(rel, "heute");
   else if (dd == 1)  strcpy(rel, "morgen");
-  else if (dd == 2)  strcpy(rel, "uebermorgen");
+  else if (dd == 2)  strcpy(rel, "übermorgen");
   else if (dd == -1) strcpy(rel, "gestern");
   else if (dd > 0)   snprintf(rel, sizeof rel, "in %d Tagen", dd);
   else               snprintf(rel, sizeof rel, "vor %d Tagen", -dd);
-  tft.drawString(rel, rx, 174, 2);
+  drawText(rel, rx, 174, 2);
 
   int ey = 198, items = 0;
   auto item = [&](const char* text, uint16_t col, int dot) {
@@ -1256,7 +1312,7 @@ void drawCalDetail(const tm& t, int day, int px) {
     int font = fitFont(text, SCR_W - 8 - nx);
     tft.setTextDatum(TL_DATUM);
     tft.setTextColor(col, C_LINE);
-    tft.drawString(text, nx, ey + (font == 4 ? 0 : font == 2 ? 4 : 8), font);
+    drawText(text, nx, ey + (font == 4 ? 0 : font == 2 ? 4 : 8), font);
     ey += 28; items++;
   };
   for (int b = 0; b < 3; b++) if (binOnDay(b, dn)) item(BINS[b].tftName, C_TEXT, b);
@@ -1289,7 +1345,7 @@ bool calendarTap(int x, int y) {
 // Month calendar (left) + today and the next events (right), like a desk e-paper calendar.
 // Holidays and Sundays in red, school holidays shaded, coloured dots for bin collections.
 void drawCalendarPage(const tm& t) {
-  static const char* MONTHS[] = {"Jaenner", "Februar", "Maerz", "April", "Mai", "Juni", "Juli",
+  static const char* MONTHS[] = {"Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli",
                                  "August", "September", "Oktober", "November", "Dezember"};
   static const char* WDAY[] = {"SONNTAG", "MONTAG", "DIENSTAG", "MITTWOCH", "DONNERSTAG", "FREITAG", "SAMSTAG"};
   static const char* WD[] = {"Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"};
@@ -1305,13 +1361,13 @@ void drawCalendarPage(const tm& t) {
   snprintf(title, sizeof title, "%s %d", MONTHS[t.tm_mon], y);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(title, 8, 36, 4);
+  drawText(title, 8, 36, 4);
   tft.drawFastHLine(6, 66, 7 * cw - 2, C_LINE);
 
   tft.setTextDatum(TC_DATUM);
   for (int c = 0; c < 7; c++) {
     tft.setTextColor(c == 6 ? red : C_DIM, C_BG);
-    tft.drawString(WD[c], x0 + c * cw + cw / 2, 70, 2);
+    drawText(WD[c], x0 + c * cw + cw / 2, 70, 2);
   }
   CalLayout L = calLayout(t);
   long first = L.first;
@@ -1334,7 +1390,7 @@ void drawCalendarPage(const tm& t) {
     }
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(fg);                                // no background: keeps circle and shading clean
-    tft.drawString(String(d), cx + cw / 2, cy + 14, 4);
+    drawText(String(d), cx + cw / 2, cy + 14, 4);
 
     int n = 0, which[3];
     for (int b = 0; b < 3; b++) if (binOnDay(b, dn)) which[n++] = b;
@@ -1353,11 +1409,11 @@ void drawCalendarPage(const tm& t) {
   const int rx = (px + SCR_W) / 2;
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(WDAY[t.tm_wday], rx, 38, 4);
+  drawText(WDAY[t.tm_wday], rx, 38, 4);
   tft.setTextColor(C_ACCENT, C_BG);
-  tft.drawString(String(t.tm_mday), rx, 66, 8);
+  drawText(String(t.tm_mday), rx, 66, 8);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(MONTHS[t.tm_mon], rx, 146, 4);
+  drawText(MONTHS[t.tm_mon], rx, 146, 4);
   tft.drawFastHLine(px, 178, SCR_W - px - 4, C_LINE);
 
   // next 3 events: bin collections, holidays, special days
@@ -1377,24 +1433,24 @@ void drawCalendarPage(const tm& t) {
       char when[24];
       if (dd == 0)      strcpy(when, "heute");
       else if (dd == 1) strcpy(when, "morgen");
-      else if (dd == 2) strcpy(when, "uebermorgen");
+      else if (dd == 2) strcpy(when, "übermorgen");
       else              snprintf(when, sizeof when, "%s %d.%d.", WD_SHORT[weekdayOf(dn)], ud, um);
       bool urgent = bin[i] >= 0 && dd >= 1 && dd <= REMINDER_DAYS;
       tft.setTextDatum(TL_DATUM);
       if (urgent) {                                      // bin due soon: red label
-        int w = tft.textWidth(when, 2) + 12;
+        int w = textW(when, 2) + 12;
         tft.fillRoundRect(px, ey, w, 18, 9, bannerColor());
         tft.setTextColor(C_WHITE, bannerColor());
-        tft.drawString(when, px + 6, ey + 1, 2);
+        drawText(when, px + 6, ey + 1, 2);
       } else {
         tft.setTextColor(C_DIM, C_BG);
-        tft.drawString(when, px, ey + 1, 2);
+        drawText(when, px, ey + 1, 2);
       }
       int nx = px;
       if (bin[i] >= 0) { tft.fillCircle(px + 6, ey + 31, 5, dotCol[bin[i]]); nx = px + 16; }
       int font = fitFont(names[i], SCR_W - 4 - nx);
       tft.setTextColor(cols[i], C_BG);
-      tft.drawString(names[i], nx, ey + (font == 4 ? 18 : font == 2 ? 22 : 26), font);
+      drawText(names[i], nx, ey + (font == 4 ? 18 : font == 2 ? 22 : 26), font);
       ey += 44;
     }
   }
@@ -1452,45 +1508,45 @@ void drawSleepHands(const tm& t, bool reset) {
 // Right column: weekday, date, indoor, outdoor, next bin collection.
 void drawSleepInfo(const tm& t) {
   static const char* WDAY[] = {"SONNTAG", "MONTAG", "DIENSTAG", "MITTWOCH", "DONNERSTAG", "FREITAG", "SAMSTAG"};
-  static const char* MONTHS[] = {"Jaenner", "Februar", "Maerz", "April", "Mai", "Juni", "Juli",
+  static const char* MONTHS[] = {"Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli",
                                  "August", "September", "Oktober", "November", "Dezember"};
   const int x = SL_PX, w = SCR_W - x - 4;
   tft.fillRect(x, 30, w + 4, SCR_H - 34, C_BG);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(WDAY[t.tm_wday], x, 40, 2);
+  drawText(WDAY[t.tm_wday], x, 40, 2);
   char b[32];
   snprintf(b, sizeof b, "%d. %s", t.tm_mday, MONTHS[t.tm_mon]);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(b, x, 60, fitFont(b, w));
+  drawText(b, x, 60, fitFont(b, w));
   tft.drawFastHLine(x, 96, w, C_LINE);
 
   auto temp = [&](float v, int y) {                       // "23.6 °C" in font 4
     char s[12];
     snprintf(s, sizeof s, "%.1f", v);
     tft.setTextColor(C_TEXT, C_BG);
-    tft.drawString(s, x, y, 4);
-    int tx = x + tft.textWidth(s, 4);
+    drawText(s, x, y, 4);
+    int tx = x + textW(s, 4);
     drawDegree(tx + 5, y + 5, 3, C_TEXT);
-    tft.drawString("C", tx + 10, y, 4);
+    drawText("C", tx + 10, y, 4);
   };
   int y = 108;
   if (cfg.inUrl.length()) {
     String n = screenText(cfg.inName);
     tft.setTextColor(C_DIM, C_BG);
-    tft.drawString(n.length() ? n : String("Innen"), x, y, 2);
+    drawText(n.length() ? n : String("Innen"), x, y, 2);
     if (indoorFresh()) temp(in.temp, y + 18);
-    else { tft.setTextColor(C_DIM, C_BG); tft.drawString("--", x, y + 18, 4); }
+    else { tft.setTextColor(C_DIM, C_BG); drawText("--", x, y + 18, 4); }
     y += 56;
   }
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString("Aussen", x, y, 2);
+  drawText("Außen", x, y, 2);
   if (wx.valid) {
     temp(wx.temp, y + 18);
     tft.setTextColor(C_DIM, C_BG);
-    tft.drawString(wmoText(wx.code), x, y + 46, 2);
+    drawText(wmoText(wx.code), x, y + 46, 2);
   } else {
-    tft.drawString("--", x, y + 18, 4);
+    drawText("--", x, y + 18, 4);
   }
 
   // next bin collection (within 14 days), red when it is due tomorrow / the day after
@@ -1512,7 +1568,7 @@ void drawSleepInfo(const tm& t) {
     tft.fillRoundRect(x - 2, 254, w + 4, 30, 15, bg);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(soon ? C_WHITE : C_TEXT, bg);
-    tft.drawString(b, x + w / 2, 269, fitFont(b, w - 8) == 4 ? 2 : fitFont(b, w - 8));
+    drawText(b, x + w / 2, 269, fitFont(b, w - 8) == 4 ? 2 : fitFont(b, w - 8));
   }
 }
 
@@ -1561,7 +1617,7 @@ void bootMessage(const String& msg) {
   tft.fillRect(0, SCR_H / 2 - 20, SCR_W, 40, C_BG);
   tft.setTextDatum(MC_DATUM);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString(msg, SCR_W / 2, SCR_H / 2, 4);
+  drawText(msg, SCR_W / 2, SCR_H / 2, 4);
 }
 
 // Progress bar under bootMessage() for the updates. done/total as a fraction 0..1.
@@ -1649,7 +1705,7 @@ void runTouchCalibration() {
   // The touch that started this must not count as the first corner: wait until the stylus
   // has been off the screen for half a second.
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString("Touch einrichten: Stift loslassen", SCR_W / 2, SCR_H / 2, 4);
+  drawText("Touch einrichten: Stift loslassen", SCR_W / 2, SCR_H / 2, 4);
   uint32_t upSince = millis(), t1 = millis();
   while (millis() - upSince < 500 && millis() - t1 < 10000) {
     if (tft.getTouchRawZ() > 150) upSince = millis();
@@ -1657,9 +1713,9 @@ void runTouchCalibration() {
   }
   tft.fillScreen(C_BG);
   tft.setTextColor(C_TEXT, C_BG);
-  tft.drawString("Touch kalibrieren", SCR_W / 2, SCR_H / 2 - 30, 4);
+  drawText("Touch kalibrieren", SCR_W / 2, SCR_H / 2 - 30, 4);
   tft.setTextColor(C_DIM, C_BG);
-  tft.drawString("Mit dem Stift auf die Pfeilspitze in jeder Ecke tippen", SCR_W / 2, SCR_H / 2 + 8, 2);
+  drawText("Mit dem Stift auf die Pfeilspitze in jeder Ecke tippen", SCR_W / 2, SCR_H / 2 + 8, 2);
   tft.calibrateTouch(touchCal, C_ACCENT, C_BG, 24);
   touchCalOk = true;
   saveTouchCal();

@@ -14,7 +14,7 @@
   - Sleep screen: analog clock with date, indoor + outdoor temperature and the next bin collection.
     Comes on after a few minutes without touch (settings page, 0 = off); a touch wakes the display.
   - Calendar screen: tap a day to see everything on it (bins, holidays, school holidays); tap again to close.
-  - Extra screens: bin collection (Hitzendorf Bereich C), bus 711 departures, month calendar.
+  - Extra screens: bin collection (Riederhof, Hitzendorf), bus 711 departures, month calendar.
     Screens change automatically, by swiping, with the BOOT button, or from the web page.
     Swipe left = next screen, swipe right = previous. Swiping needs the touch calibration:
     without one, the first touch starts it (tap the four corner arrows with the stylus).
@@ -62,7 +62,7 @@
 const char* WIFI_SSID = "YOUR_WIFI";
 const char* WIFI_PASS = "YOUR_PASSWORD";
 const char* HOSTNAME  = "cyd2";                           // -> http://cyd2.local
-const char* FW_VERSION = "2026-12-14 CYD2 3.5\" (Umlaute)";
+const char* FW_VERSION = "2026-12-26 CYD2 3.5\" (Fahrplan 2027 + Warnungen)";
 const char* AP_NAME    = "CYD2-Einrichtung";                // fallback network if WiFi fails
 const char* TZ_INFO   = "CET-1CEST,M3.5.0,M10.5.0/3";     // Central Europe
 
@@ -471,15 +471,30 @@ String screenText(String s) {
 // =====================================================================
 // BINS + BUS 711  -  edit the dates and times here
 // =====================================================================
-// Bin collection, Marktgemeinde Hitzendorf, Bereich C (hitzendorf.gv.at -> Muellabfuhr).
-// Add the 2027 dates when the municipality publishes them: {year, month, day}
+// Data from the handover page "Bus 711 & Müll Riederhof" (updated 2026-12-26).
+// Bin collection, Marktgemeinde Hitzendorf (hitzendorf.gv.at -> Müllabfuhr): {year, month, day}
+// Restmüll and Altpapier: whole municipality, two days in a row; the date is the FIRST day,
+// bin out by 05:00. Gelber Sack: Bereich B (incl. Riederhof), bags out by 05:00.
+// Nov/Dec 2027 dates are worked out from the collection rhythm: check them against the
+// printed 2027 Umweltkalender.
 struct BinDate { uint16_t y; uint8_t m, d; };
-const BinDate RESTMUELL[]   = {{2026, 11, 13}, {2026, 12, 11}};
-const BinDate ALTPAPIER[]   = {{2026, 11,  4}, {2026, 12, 16}};
-const BinDate GELBER_SACK[] = {{2026, 11, 30}};
+const BinDate RESTMUELL[]   = {{2026, 11, 13}, {2026, 12, 11}, {2027,  1, 28}, {2027,  2, 25}, {2027,  3, 25},
+                               {2027,  4, 22}, {2027,  5, 21}, {2027,  6, 17}, {2027,  7, 15}, {2027,  8, 12},
+                               {2027,  9,  9}, {2027, 10,  7}, {2027, 11,  4}, {2027, 12,  2}, {2027, 12, 30}};
+const BinDate ALTPAPIER[]   = {{2026, 11,  4}, {2026, 12, 16}, {2027,  2,  9}, {2027,  3, 23}, {2027,  5,  4},
+                               {2027,  6, 15}, {2027,  7, 27}, {2027,  9,  7}, {2027, 10, 19}, {2027, 11, 30}};
+const BinDate GELBER_SACK[] = {{2026, 11, 30}, {2027,  1, 11}, {2027,  2, 22}, {2027,  4,  5}, {2027,  5, 18},
+                               {2027,  6, 28}, {2027,  8,  9}, {2027,  9, 20}, {2027, 11,  2}, {2027, 12, 13}};
+
+// How long the built-in data lasts. From 3 weeks before, the screen asks for new data.
+const BinDate DATA_BINS_UNTIL   = {2027, 12, 30};   // last bin date entered
+const BinDate DATA_BUS_CHANGE   = {2027, 12, 12};   // next yearly timetable change
+const BinDate DATA_SCHOOL_UNTIL = {2027,  9, 12};   // school holidays entered until
+const int DATA_WARN_DAYS = 21;
 const int REMINDER_DAYS = 2;            // banner from 2 days before until the evening before
 
-// Bus 711, RegioBus timetable valid from 11 Oct 2026 (verbundlinie.at, 94-711).
+// Bus 711, RegioBus Regelfahrplan 2027, valid from 2026-12-13 "bis auf Weiteres"
+// (verbundlinie.at 94-711-m-j27-1). Stops: Riederhof bei Graz and Graz Hauptbahnhof (Steig G).
 // Minutes after midnight: HM(7, 25) = 07:25. On weekdays some buses run only on school
 // days (S) or only on school-free days (F), so there are two weekday lists.
 #define HM(h, m) ((h) * 60 + (m))
@@ -511,7 +526,7 @@ const DateRange SCHOOL_FREE[] = {
   {2026, 12, 24, 2027,  1,  6},   // Weihnachtsferien
   {2027,  2, 15, 2027,  2, 20},   // Semesterferien
   {2027,  3, 19, 2027,  3, 29},   // Josefitag + Osterferien
-  {2027,  5, 15, 2027,  5, 18},   // Pfingstferien
+  {2027,  5, 15, 2027,  5, 17},   // Pfingstferien (Tuesday after Whit Monday is a school day)
   {2027,  7, 10, 2027,  9, 12},   // Sommerferien
 };
 // =====================================================================
@@ -623,7 +638,21 @@ int dayType(long dn) {
   int wd = weekdayOf(dn);
   if (wd == 0 || isHoliday(u.tm_year + 1900, u.tm_mon + 1, u.tm_mday)) return 2;
   if (wd == 6) return 1;
+  if (u.tm_mon == 11 && (u.tm_mday == 24 || u.tm_mday == 31)) return 3;   // 24 + 31 Dec: always school-free
   return isSchoolFree(dn) ? 3 : 0;
+}
+
+// Empty while the built-in data is fine, otherwise e.g. "Neue Daten nötig: Müll bis 30.12.".
+String dataWarning(long today) {
+  struct Item { const BinDate* d; const char* name; };
+  const Item items[] = {{&DATA_BINS_UNTIL, "Müll"}, {&DATA_BUS_CHANGE, "Bus"}, {&DATA_SCHOOL_UNTIL, "Ferien"}};
+  String s;
+  for (const auto& it : items) {
+    if (dayNumber(it.d->y, it.d->m, it.d->d) - today > DATA_WARN_DAYS) continue;
+    s += s.length() ? ", " : "Neue Daten nötig: ";
+    s += String(it.name) + " bis " + String(it.d->d) + "." + String(it.d->m) + ".";
+  }
+  return s;
 }
 
 // Next departures from now (today only). Returns how many were found.
@@ -1101,12 +1130,17 @@ uint16_t bannerColor() { return rgb(196, 40, 40); }
 void drawWeatherStrip(const tm* t) {
   if (page != PAGE_WEATHER || sleeping) return;
   String r = t ? binReminder(dayNumber(*t)) : String();
-  tft.fillRect(0, STRIP_Y, SCR_W, STRIP_H, r.length() ? bannerColor() : C_BG);
+  String w = (t && !r.length()) ? dataWarning(dayNumber(*t)) : String();
+  tft.fillRect(0, STRIP_Y, SCR_W, STRIP_H, r.length() ? bannerColor() : w.length() ? C_ACCENT : C_BG);
   if (r.length()) {
     String s = "Rausstellen: " + r;
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(C_WHITE, bannerColor());
     drawText(s, SCR_W / 2, STRIP_Y + STRIP_H / 2, fitFont(s, SCR_W - 16));
+  } else if (w.length()) {                 // built-in data runs out soon
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_BG, C_ACCENT);
+    drawText(w, SCR_W / 2, STRIP_Y + STRIP_H / 2, fitFont(w, SCR_W - 16));
   } else {
     tft.drawFastHLine(8, STRIP_Y + STRIP_H / 2, SCR_W - 16, C_LINE);
   }
@@ -1157,8 +1191,10 @@ int drawPageTitle(const tm& t, const char* title, bool busBadge) {
   return y;
 }
 
+void drawDataWarningLine(const tm& t);
+
 void drawBinsPage(const tm& t) {
-  int y = drawPageTitle(t, "Müll  Bereich C", false);
+  int y = drawPageTitle(t, "Müll Riederhof", false);
   long today = dayNumber(t);
   const uint16_t dot[3] = {rgb(85, 89, 95), rgb(217, 58, 58), rgb(242, 197, 0)};
   for (int i = 0; i < 3; i++) {
@@ -1198,6 +1234,7 @@ void drawBinsPage(const tm& t) {
     }
     y += 64;
   }
+  if (y <= SCR_H - 22) drawDataWarningLine(t);
 }
 
 // One direction of the bus page: label, then the next 3 departures.
@@ -1251,6 +1288,15 @@ void drawBusBlock(const tm& t, bool toCity, int y) {
   drawText(b, 8, y + 66, 4);
 }
 
+// Bottom-left line on the bin and bus screens while the built-in data runs out.
+void drawDataWarningLine(const tm& t) {
+  String w = dataWarning(dayNumber(t));
+  if (!w.length()) return;
+  tft.setTextDatum(BL_DATUM);
+  tft.setTextColor(C_ACCENT, C_BG);
+  drawText(w, 8, SCR_H - 2, fitFont(w, 280) == 4 ? 2 : fitFont(w, 280));
+}
+
 void drawBusPage(const tm& t) {
   static const char* TYPE[] = {"Schultag", "Samstag", "Sonn-/Feiertag", "Werktag schulfrei"};
   int y = drawPageTitle(t, "Bus", true);
@@ -1261,6 +1307,7 @@ void drawBusPage(const tm& t) {
   String foot = String("Fahrplan: ") + TYPE[dayType(dayNumber(t))];
   if (BUS_EXAMPLE) foot += "  (BEISPIELZEITEN)";
   drawText(foot, RIGHT_X, SCR_H - 2, 2);
+  drawDataWarningLine(t);
 }
 
 // Grid of the month calendar, shared by drawing and by the tap on a day.
@@ -1846,6 +1893,11 @@ void handleApi() {
   j["reset"]  = resetReasonText();
   j["bl"]     = "GPIO " + String(cfg.blPin) + ", Stufe " + String(curBL) + "/255";
   j["fw"]     = FW_VERSION;
+  {
+    struct tm tn;
+    String w = getLocalTime(&tn, 0) ? dataWarning(dayNumber(tn)) : String();
+    j["data"] = w.length() ? w : String("aktuell (Müll bis 30.12.2027, Busfahrplan bis 12.12.2027, Schulferien bis 12.9.2027)");
+  }
   if (cfg.sleepMin <= 0) j["sleep"] = "aus";
   else if (sleeping)     j["sleep"] = "Analoguhr wird angezeigt";
   else {
@@ -2046,7 +2098,7 @@ ${item('Batterie',`<div class="v"><span${low}>${batt}</span></div>`)}
 function renderRooms(w){$('rooms').innerHTML=(w.in?espCard(w.in):'')+(w.bt||[]).map(btCard).join('')}
 function rel(d){return d<0?'keine Termine':d==0?'heute':d==1?'morgen':d==2?'übermorgen':'in '+d+' Tagen'}
 function renderBins(b){const el=$('bins'),al=$('alert');if(!b){el.innerHTML='';al.hidden=true;return}
-el.innerHTML='<h2>MÜLL · BEREICH C</h2>'+b.map(x=>`<div class="bin"><span class="dot" style="background:${x.col}"></span><b>${x.name}</b><span class="r${x.days>=0&&x.days<=2?' soon':''}">${rel(x.days)}</span><span class="k">${x.date||'2027 noch nicht eingetragen'}</span></div>`).join('');
+el.innerHTML='<h2>MÜLL · RIEDERHOF</h2>'+b.map(x=>`<div class="bin"><span class="dot" style="background:${x.col}"></span><b>${x.name}</b><span class="r${x.days>=0&&x.days<=2?' soon':''}">${rel(x.days)}</span><span class="k">${x.date||'keine weiteren Termine eingetragen'}</span></div>`).join('');
 const due=b.filter(x=>x.days>=1&&x.days<=2);al.hidden=!due.length;
 al.textContent='Rausstellen: '+due.map(x=>x.name+' '+rel(x.days)).join(', ')}
 function hm(m){return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')}
@@ -2194,6 +2246,7 @@ void handleRoot() {
          "<tr><td>Thermometer 2</td><td id='bt2st'>…</td></tr>"
          "<tr><td>Touch</td><td id='touch'>…</td></tr>"
          "<tr><td>Ruhebildschirm</td><td id='sleep'>…</td></tr>"
+         "<tr><td>Müll- und Busdaten</td><td id='data'>…</td></tr>"
          "<tr><td>IP</td><td id='ip'>…</td></tr>"
          "<tr><td>WLAN-Signal</td><td id='rssi'>…</td></tr>"
          "<tr><td>Speicher</td><td id='heap'>…</td></tr>"
